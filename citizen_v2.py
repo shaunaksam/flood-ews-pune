@@ -228,6 +228,9 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
   <section class="card reveal" id="swCard" aria-live="polite">
     <p class="eyebrow">Storm Watch · Himawari-9 satellite</p>
     <div class="status" id="swStatus"><span class="dot" id="swDot"></span><div><p class="statusTitle" id="swTitle">Checking satellite…</p><p class="statusText" id="swText"></p></div></div>
+    <img id="swImg" src="/storm/map" alt="Himawari-9 satellite cloud image for the Pune region" style="width:100%;border-radius:8px;margin-top:10px;display:none" loading="lazy">
+    <button type="button" class="chip" id="swLoopBtn" style="cursor:pointer;margin-top:10px;border:0">▶ Play 3-hour loop</button>
+    <p class="note" id="swLoopNote"></p>
     <p class="note" id="swNote"></p>
   </section>
 
@@ -367,6 +370,11 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
       sub = rr.people + " residents in " + rr.wards + " wards report steady or heavy rain in the last 90 minutes. Unverified, and not in the forecast.";
       chip = "Resident reports"; tint = "Watch"; tips = "Watch";
     }
+    if (SW.available && (SW.level === "ACTIVE" || SW.level === "WATCH") && (tint === "Low" || tint === "none") && headline !== "Heavy rain has fallen" && headline !== "Rain has fallen" && headline !== "Residents report heavy rain") {
+      headline = SW.level === "ACTIVE" ? "Cold cloud over Pune" : "Cold cloud nearby";
+      sub = "The satellite shows cold cloud tops " + (SW.level === "ACTIVE" ? "over Pune" : "over the Ghats catchments west of Pune") + ", but the forecast models show little rain. Cold cloud does not always mean rain, so check local conditions. The percentage below does not include the satellite.";
+      chip = "Satellite: cold cloud";
+    }
     return {headline, sub, tint, chip, tips, pct, p: hc ? hc.probability : null, aria: "Chance of heavy rain in the next 24 hours: " + label};
   }
 
@@ -410,6 +418,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
     if (src && src.available) {
       if (r) rows.push(["City average forecast that day", mm(src.inputs.local_24h_mm) + " mm"]);
       rows.push(["Highest dam-side point, 24 h", mm(src.inputs.upstream_max_24h_mm) + " mm"]);
+      if (src.satellite) { rows.push(["Satellite cold cloud over Pune box", (src.satellite.pune_cold_frac * 100).toFixed(0) + "%"]); rows.push(["Satellite cold cloud over the Ghats", (src.satellite.ghats_cold_frac * 100).toFixed(0) + "%"]); }
       if (src.ensemble) { rows.push(["Forecast models averaged", String(src.ensemble.n_models)]); rows.push(["Ensemble average, next 24 h", mm(src.ensemble.mean_local) + " mm"]); rows.push(["Models showing 10 mm or more", src.ensemble.n_ge10 + " of " + src.ensemble.n_models]); }
       rows.push(["Chance: regional average 20 mm or more", src.heavy_rain_chance.percent_label]);
       if (src.upstream_heavy_rain_chance) rows.push(["Chance: any dam-side area 64.5 mm or more", src.upstream_heavy_rain_chance.percent_label]);
@@ -827,6 +836,21 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
     renderObs(); if (!state.replay) render();
   }
 
+  async function toggleLoop() {
+    const img = $("swImg"), btn = $("swLoopBtn"), note = $("swLoopNote");
+    if (img.dataset.mode === "loop") { img.dataset.mode = "map"; img.src = "/storm/map?" + Date.now(); btn.textContent = "▶ Play 3-hour loop"; note.textContent = ""; return; }
+    note.textContent = "Loading loop…";
+    try {
+      const s = await getJson("/storm/loop/status");
+      if (s.frames < 4) { note.textContent = "The loop is still being built (" + s.frames + " of " + s.target + " frames). Try again in a few minutes."; return; }
+      img.dataset.mode = "loop"; img.src = "/storm/loop?" + Date.now(); btn.textContent = "■ Show latest image";
+      const nt = s.newest_utc ? new Date(s.newest_utc + "Z") : null;
+      const ageMin = nt ? Math.round((Date.now() - nt.getTime()) / 60000) : null;
+      const when = nt ? nt.toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata"}) + " IST" : "";
+      note.textContent = "Himawari-9 infrared, " + s.frames + " frames, 10 minutes apart. Newest frame " + when + (ageMin !== null && ageMin > 40 ? " (the loop is catching up)" : "") + "." + (s.motion && s.motion.text ? " " + s.motion.text : "");
+    } catch (e) { note.textContent = "The loop is unavailable right now."; }
+  }
+
   async function loadStormWatch() {
     try {
       const d = await getJson("/storm/watch");
@@ -837,21 +861,27 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
       SW.puneFrac = d.pune_cold_frac || 0;
       SW.minBT = d.pune_min_bt_K || 0;
       SW.note = d.note || "";
+      SW.trend = (d.trend && d.trend.label) || "";
+      SW.regionFrac = d.region_cold_frac || 0;
+      fetch("/storm/loop/status").catch(() => {});
     } catch (e) { SW.available = false; SW.level = "CLEAR"; }
     renderStormWatch();
+    if (!state.replay) render();
   }
 
   function renderStormWatch() {
     if (state.replay) { $("swCard").hidden = true; return; }
     $("swCard").hidden = false;
-    if (!SW.available) { $("swDot").className = "dot"; $("swTitle").textContent = "Satellite data unavailable"; $("swText").textContent = ""; $("swNote").textContent = ""; return; }
-    const colors = {CLEAR: "good", APPROACHING: "watch", ACTIVE: "bad"};
-    const titles = {CLEAR: "No storm clouds detected near Pune", APPROACHING: "Cold cloud tops detected upstream", ACTIVE: "Deep convection over Pune"};
-    const texts = {CLEAR: "No deep convective clouds visible in the upstream region or over Pune right now.", APPROACHING: "Cold cloud tops (below −30 °C) are present upstream. This can precede heavy rain reaching Pune. Watch for updates.", ACTIVE: "Deep convective clouds are over Pune. Heavy rain may already be falling or approaching."};
+    if (!SW.available) { $("swDot").className = "dot"; $("swTitle").textContent = "Satellite data unavailable"; $("swText").textContent = ""; $("swNote").textContent = ""; $("swImg").style.display = "none"; return; }
+    const colors = {CLEAR: "good", WATCH: "watch", APPROACHING: "watch", ACTIVE: "bad"};
+    const titles = {CLEAR: "No storm clouds detected near Pune", WATCH: "Cold cloud tops over the Ghats catchments", APPROACHING: "Cold cloud tops over the Ghats catchments", ACTIVE: "Deep convection over Pune"};
+    const texts = {CLEAR: "No deep convective clouds visible in the upstream region or over Pune right now.", WATCH: "Deep cold cloud tops (below −50 °C) are present over the Western Ghats or the wider region catchments west of Pune. This can precede heavy rain reaching Pune. Watch for updates.", APPROACHING: "Cold cloud tops (below −30 °C) are present upstream. This can precede heavy rain reaching Pune. Watch for updates.", ACTIVE: "Deep convective clouds are over Pune. Heavy rain may already be falling or approaching."};
     $("swDot").className = "dot " + (colors[SW.level] || "");
     $("swTitle").textContent = titles[SW.level] || SW.level;
     $("swText").textContent = texts[SW.level] || "";
-    $("swNote").textContent = (SW.slot ? "Himawari-9 · " + SW.slot + " · " : "") + "Upstream cold-cloud cover: " + (SW.upFrac * 100).toFixed(1) + "% · Pune: " + (SW.puneFrac * 100).toFixed(1) + "% · Coldest pixel: " + (SW.minBT - 273.15).toFixed(0) + " °C. " + SW.note;
+    $("swImg").style.display = "block"; $("swImg").style.cursor = "zoom-in"; $("swImg").onclick = () => window.open("/storm/map", "_blank");
+    if ($("swImg").dataset.mode !== "loop") $("swImg").src = "/storm/map?" + Date.now();
+    $("swNote").textContent = (SW.slot ? "Himawari-9 · " + SW.slot + " · " : "") + "Cloud colder than -50 °C. Ghats: " + (SW.upFrac * 100).toFixed(1) + "% · Pune: " + (SW.puneFrac * 100).toFixed(1) + "% · Wider region: " + ((SW.regionFrac || 0) * 100).toFixed(1) + "% · Coldest pixel (Pune box): " + (SW.minBT - 273.15).toFixed(0) + " °C." + (SW.trend && SW.trend !== "unknown" ? " Ghats trend: " + SW.trend + "." : "") + " " + SW.note;
   }
 
   function setMapNote() {
@@ -922,6 +952,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
   setupMap();
   loadEvents();
   loadStormWatch();
+  $("swLoopBtn").addEventListener("click", toggleLoop);
   render();
   refresh().catch(() => { render(); });
 })();

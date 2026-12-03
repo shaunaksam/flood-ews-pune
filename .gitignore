@@ -23,3 +23,13 @@ models/
 om_prev_runs_cache/
 himawari_cache/
 check_something.py
+
+state/
+
+cira_*/
+*.bak
+storm_features.json
+event_nov1.json
+grafana-risk-evidence/
+grafana-validation/
+ward_prediction_history_patch/

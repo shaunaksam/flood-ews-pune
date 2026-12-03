@@ -16,6 +16,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import redis
 from fastapi import HTTPException
+from storm_watch_test import router as _storm_test_router
 
 
 app = FastAPI(title="Pune Flood EWS — Forecast, Telegram Scheduler, and IMD Nowcast Connector V2.8")
@@ -1241,6 +1242,225 @@ def record_advisory_run(forecast: dict, advisory: dict, current_cusecs: float, t
             WHERE created_at < now() - INTERVAL '90 days'
         """))
     return int(run_id)
+
+
+# BEGIN WARD PREDICTION HISTORY ADDITIONS
+WARD_PREDICTION_HISTORY_MODEL_VERSION = "rule_based_predictive_index_v2_3_upstream_advisory"
+
+
+def ensure_ward_prediction_history_table():
+    # Append-only daily ward prediction archive; separate from advisory/alert history.
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS flood_ews_ward_prediction_snapshots (
+                prediction_id BIGSERIAL PRIMARY KEY,
+                snapshot_date DATE NOT NULL,
+                prediction_made_at TIMESTAMPTZ NOT NULL,
+                model_valid_at TIMESTAMPTZ,
+                forecast_start_at TIMESTAMPTZ,
+                forecast_end_at TIMESTAMPTZ,
+                forecast_fetched_at TIMESTAMPTZ,
+                wardnum INTEGER NOT NULL,
+                ward_name TEXT,
+                risk_score DOUBLE PRECISION NOT NULL CHECK (risk_score >= 0 AND risk_score <= 1),
+                risk_level TEXT NOT NULL CHECK (risk_level IN ('LOW', 'MODERATE', 'HIGH', 'CRITICAL')),
+                elevation_risk DOUBLE PRECISION,
+                river_risk DOUBLE PRECISION,
+                incident_risk DOUBLE PRECISION,
+                urban_waterlogging_index DOUBLE PRECISION,
+                river_corridor_index DOUBLE PRECISION,
+                static_vulnerability DOUBLE PRECISION,
+                urban_susceptibility_proxy DOUBLE PRECISION,
+                river_corridor_susceptibility_proxy DOUBLE PRECISION,
+                rainfall_hazard_score DOUBLE PRECISION,
+                upstream_rainfall_hazard_score DOUBLE PRECISION,
+                forecast_6h_mm DOUBLE PRECISION,
+                forecast_24h_mm DOUBLE PRECISION,
+                upstream_forecast_6h_mm DOUBLE PRECISION,
+                upstream_forecast_24h_mm DOUBLE PRECISION,
+                upstream_max_forecast_6h_mm DOUBLE PRECISION,
+                upstream_max_forecast_24h_mm DOUBLE PRECISION,
+                upstream_forecast_available BOOLEAN NOT NULL DEFAULT FALSE,
+                corridor_flagged BOOLEAN NOT NULL DEFAULT FALSE,
+                discharge_scenario_cusecs DOUBLE PRECISION NOT NULL,
+                discharge_input_type TEXT NOT NULL,
+                forecast_source TEXT,
+                forecast_data_type TEXT,
+                model_version TEXT NOT NULL,
+                score_semantics TEXT NOT NULL DEFAULT 'experimental_0_to_1_index_not_probability',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (snapshot_date, wardnum, model_version)
+            )
+        """))
+        conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS idx_flood_ews_ward_predictions_made_at
+            ON flood_ews_ward_prediction_snapshots (prediction_made_at DESC)
+        """))
+        conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS idx_flood_ews_ward_predictions_ward_date
+            ON flood_ews_ward_prediction_snapshots (wardnum, snapshot_date DESC)
+        """))
+
+
+def _ward_history_float(value):
+    import math
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _ward_history_timestamp(value, field_name, required=False):
+    if value is None or str(value).strip() == "":
+        if required:
+            raise ValueError(f"Forecast is missing {field_name}.")
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {field_name}: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{field_name} must include a timezone offset.")
+    return parsed
+
+
+def record_ward_prediction_snapshot(forecast: dict, scored_wards: pd.DataFrame, current_cusecs: float):
+    # Save the first valid live ward-centroid forecast of each local calendar day.
+    # This is a heuristic 0..1 index, NOT a calibrated flood probability.
+    if not isinstance(forecast, dict):
+        raise ValueError("Forecast payload must be a dictionary.")
+    if forecast.get("error") or not forecast.get("ward_forecasts"):
+        raise ValueError("A valid live ward-centroid forecast is required.")
+    if not isinstance(scored_wards, pd.DataFrame) or scored_wards.empty:
+        raise ValueError("No scored ward rows were provided.")
+
+    required_columns = {
+        "wardnum", "name", "predictive_risk_score", "predictive_risk_level",
+        "forecast_6h_mm", "forecast_24h_mm",
+    }
+    missing = required_columns - set(scored_wards.columns)
+    if missing:
+        raise ValueError(f"Scored ward data is missing columns: {sorted(missing)}")
+    if scored_wards["wardnum"].isna().any() or scored_wards["wardnum"].duplicated().any():
+        raise ValueError("Scored ward data contains missing or duplicate ward numbers.")
+
+    expected_wards = int(forecast.get("ward_count") or len(scored_wards))
+    if len(scored_wards) != expected_wards:
+        raise ValueError(f"Scored {len(scored_wards)} wards but forecast reports {expected_wards}.")
+
+    forecast_times = {
+        "model_valid_at": _ward_history_timestamp(forecast.get("model_valid_time_local"), "model_valid_time_local", True),
+        "forecast_start_at": _ward_history_timestamp(forecast.get("forecast_start_local"), "forecast_start_local", True),
+        "forecast_end_at": _ward_history_timestamp(forecast.get("forecast_end_local"), "forecast_end_local", True),
+        "forecast_fetched_at": _ward_history_timestamp(forecast.get("fetched_at_local"), "fetched_at_local", True),
+    }
+    if forecast_times["forecast_end_at"] <= forecast_times["forecast_start_at"]:
+        raise ValueError("Forecast end time must be after forecast start time.")
+
+    made_at = datetime.now(ZoneInfo("Asia/Kolkata"))
+    snapshot_date = made_at.date()
+    discharge = float(current_cusecs)
+
+    rows = []
+    for ward in scored_wards.to_dict(orient="records"):
+        score = _ward_history_float(ward.get("predictive_risk_score"))
+        level = str(ward.get("predictive_risk_level") or "").upper()
+        if score is None or not 0.0 <= score <= 1.0:
+            raise ValueError(f"Invalid risk score for ward {ward.get('wardnum')}.")
+        if level not in {"LOW", "MODERATE", "HIGH", "CRITICAL"}:
+            raise ValueError(f"Invalid risk level for ward {ward.get('wardnum')}: {level!r}")
+
+        rows.append({
+            "snapshot_date": snapshot_date,
+            "prediction_made_at": made_at,
+            **forecast_times,
+            "wardnum": int(ward["wardnum"]),
+            "ward_name": str(ward.get("name") or ""),
+            "risk_score": score,
+            "risk_level": level,
+            "elevation_risk": _ward_history_float(ward.get("elevation_risk")),
+            "river_risk": _ward_history_float(ward.get("river_risk")),
+            "incident_risk": _ward_history_float(ward.get("incident_risk")),
+            "urban_waterlogging_index": _ward_history_float(ward.get("urban_waterlogging_index")),
+            "river_corridor_index": _ward_history_float(ward.get("river_corridor_index")),
+            "static_vulnerability": _ward_history_float(ward.get("static_vulnerability")),
+            "urban_susceptibility_proxy": _ward_history_float(ward.get("urban_susceptibility_proxy")),
+            "river_corridor_susceptibility_proxy": _ward_history_float(ward.get("river_corridor_susceptibility_proxy")),
+            "rainfall_hazard_score": _ward_history_float(ward.get("rainfall_hazard_score")),
+            "upstream_rainfall_hazard_score": _ward_history_float(ward.get("upstream_rainfall_hazard_score")),
+            "forecast_6h_mm": _ward_history_float(ward.get("forecast_6h_mm")),
+            "forecast_24h_mm": _ward_history_float(ward.get("forecast_24h_mm")),
+            "upstream_forecast_6h_mm": _ward_history_float(forecast.get("upstream_forecast_6h_mm")),
+            "upstream_forecast_24h_mm": _ward_history_float(forecast.get("upstream_forecast_24h_mm")),
+            "upstream_max_forecast_6h_mm": _ward_history_float(forecast.get("upstream_max_forecast_6h_mm")),
+            "upstream_max_forecast_24h_mm": _ward_history_float(forecast.get("upstream_max_forecast_24h_mm")),
+            "upstream_forecast_available": bool(forecast.get("upstream_forecast_available")) and not bool(forecast.get("upstream_error")),
+            "corridor_flagged": bool(ward.get("corridor_flagged", False)),
+            "discharge_scenario_cusecs": discharge,
+            "discharge_input_type": "configured_default_scenario_not_live_telemetry",
+            "forecast_source": str(forecast.get("source") or "unknown"),
+            "forecast_data_type": str(forecast.get("data_type") or "unknown"),
+            "model_version": WARD_PREDICTION_HISTORY_MODEL_VERSION,
+            "score_semantics": "experimental_0_to_1_index_not_probability",
+        })
+
+    ensure_ward_prediction_history_table()
+    insert_sql = text("""
+        INSERT INTO flood_ews_ward_prediction_snapshots (
+            snapshot_date, prediction_made_at, model_valid_at,
+            forecast_start_at, forecast_end_at, forecast_fetched_at,
+            wardnum, ward_name, risk_score, risk_level,
+            elevation_risk, river_risk, incident_risk,
+            urban_waterlogging_index, river_corridor_index, static_vulnerability,
+            urban_susceptibility_proxy, river_corridor_susceptibility_proxy,
+            rainfall_hazard_score, upstream_rainfall_hazard_score,
+            forecast_6h_mm, forecast_24h_mm,
+            upstream_forecast_6h_mm, upstream_forecast_24h_mm,
+            upstream_max_forecast_6h_mm, upstream_max_forecast_24h_mm,
+            upstream_forecast_available, corridor_flagged,
+            discharge_scenario_cusecs, discharge_input_type,
+            forecast_source, forecast_data_type, model_version, score_semantics
+        ) VALUES (
+            :snapshot_date, :prediction_made_at, :model_valid_at,
+            :forecast_start_at, :forecast_end_at, :forecast_fetched_at,
+            :wardnum, :ward_name, :risk_score, :risk_level,
+            :elevation_risk, :river_risk, :incident_risk,
+            :urban_waterlogging_index, :river_corridor_index, :static_vulnerability,
+            :urban_susceptibility_proxy, :river_corridor_susceptibility_proxy,
+            :rainfall_hazard_score, :upstream_rainfall_hazard_score,
+            :forecast_6h_mm, :forecast_24h_mm,
+            :upstream_forecast_6h_mm, :upstream_forecast_24h_mm,
+            :upstream_max_forecast_6h_mm, :upstream_max_forecast_24h_mm,
+            :upstream_forecast_available, :corridor_flagged,
+            :discharge_scenario_cusecs, :discharge_input_type,
+            :forecast_source, :forecast_data_type, :model_version, :score_semantics
+        )
+        ON CONFLICT (snapshot_date, wardnum, model_version) DO NOTHING
+    """)
+
+    with engine.begin() as conn:
+        insert_result = conn.execute(insert_sql, rows)
+        inserted_rows = max(int(insert_result.rowcount or 0), 0)
+        total_rows = conn.execute(text("""
+            SELECT COUNT(*)
+            FROM flood_ews_ward_prediction_snapshots
+            WHERE snapshot_date = :snapshot_date AND model_version = :model_version
+        """), {
+            "snapshot_date": snapshot_date,
+            "model_version": WARD_PREDICTION_HISTORY_MODEL_VERSION,
+        }).scalar_one()
+
+    return {
+        "snapshot_date": snapshot_date.isoformat(),
+        "inserted_rows": inserted_rows,
+        "total_wards": len(rows),
+        "rows_for_date": int(total_rows),
+        "duplicate_skipped": max(len(rows) - inserted_rows, 0),
+        "model_version": WARD_PREDICTION_HISTORY_MODEL_VERSION,
+    }
+# END WARD PREDICTION HISTORY ADDITIONS
+
 
 
 def save_advisory_feedback(payload: dict):
@@ -4434,6 +4654,28 @@ async def alert_scheduler_loop():
                         scored_wards = await asyncio.to_thread(
                             compute_predictive_risk, forecast, DEFAULT_CUSECS
                         )
+
+                        # Save one first-valid live prediction snapshot per ward/day.
+                        # Isolated so a history-write failure cannot block alert processing.
+                        try:
+                            snapshot_info = await asyncio.to_thread(
+                                record_ward_prediction_snapshot,
+                                forecast,
+                                scored_wards,
+                                DEFAULT_CUSECS,
+                            )
+                            logging.info(
+                                "[Flood EWS] Ward prediction history: date=%s, saved=%s/%s, rows_for_date=%s",
+                                snapshot_info["snapshot_date"],
+                                snapshot_info["inserted_rows"],
+                                snapshot_info["total_wards"],
+                                snapshot_info["rows_for_date"],
+                            )
+                        except Exception:
+                            logging.exception(
+                                "[Flood EWS] Could not save ward prediction history snapshot"
+                            )
+
                         advisory_preview = build_advisory_payload(
                             forecast, scored_wards, DEFAULT_CUSECS
                         )
@@ -5143,4 +5385,5 @@ def imd_district_warning_latest():
 from ml_outlook import router as ml_router, register_fetcher as ml_register_fetcher
 ml_register_fetcher(fetch_integrated_rainfall_forecasts)
 app.include_router(ml_router)
+app.include_router(_storm_test_router)
 

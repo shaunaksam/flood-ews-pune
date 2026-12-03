@@ -18,3 +18,5 @@ api/main copy.py
 api/main.py.before-*
 api/backtest_predictive_v1.py
 README.md
+
+state

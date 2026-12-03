@@ -47,6 +47,7 @@ services:
     volumes:
       - ./data:/app/data:ro
       - ./models:/app/models:ro
+      - ./state:/app/state
     depends_on:
       db:
         condition: service_healthy

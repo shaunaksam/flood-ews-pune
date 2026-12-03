@@ -93,6 +93,7 @@ V3_PATH = ROOT / "models" / "rain_prob_v3_circles.joblib"
 GRID = [(lat, lon) for lat in (18.25, 18.5, 18.75) for lon in (73.5, 73.75, 74.0)]
 _v2 = {"loaded": False, "bundle": None}
 _v3 = {"loaded": False, "bundle": None}
+_v4 = {"loaded": False, "bundle": None}
 _mm = {"t": 0.0, "v": None}
 
 
@@ -118,8 +119,20 @@ def _load_v3():
     return _v3["bundle"]
 
 
+def _load_v4():
+    if not _v4["loaded"]:
+        _v4["loaded"] = True
+        try:
+            import joblib
+            path = ROOT / "models" / "rain_prob_v4_sat.joblib"
+            _v4["bundle"] = joblib.load(path) if path.exists() else None
+        except Exception:
+            _v4["bundle"] = None
+    return _v4["bundle"]
+
+
 def multimodel_features(max_age=900):
-    b = _load_v2()
+    b = _load_v2() or _load_v3()
     if not b or not b.get("fits"):
         return None
     now = time.monotonic()
@@ -185,6 +198,7 @@ def compute_outlook(weather):
         info = dict(model_info())
         info["engine"] = "v1"
         ens = None
+        sat = None
         try:
             ens = multimodel_features()
             import numpy as np
@@ -207,8 +221,20 @@ def compute_outlook(weather):
                     break
             else:
                 ens = None
+            b4 = _load_v4()
+            if b4 and ens and info.get("engine") in ("v3", "v2"):
+                from storm_image import latest_features
+                sat = latest_features()
+                if sat:
+                    feats = {**ens, **sat}
+                    x = [float(feats[f]) for f in b4["features"]]
+                    x = [float(np.log1p(max(v, 0.0))) if f in b4["log1p"] else v for f, v in zip(b4["features"], x)]
+                    probs["regional_mean_ge_20mm"] = float(b4["model"].predict_proba([x])[0, 1])
+                    info.update({"engine": "v4", "source": f"Average of {ens['n_models']} forecast models plus Himawari-9 satellite cloud, trained against Pune gauges",
+                                 "trained_days": b4.get("trained_days"), "date_range": b4.get("date_range", [])})
         except Exception:
             ens = None
+            sat = None
         p_local = probs.get("regional_mean_ge_20mm")
         if p_local is None:
             return {"available": False, "reason": "Model not available."}
@@ -217,6 +243,8 @@ def compute_outlook(weather):
             out["note"] = f"Learned from archived forecasts of {ens['n_models']} models compared with observed rain (about {info.get('trained_days')} days, 2024 to 2025). Estimates the chance of heavy rain, not of flooding. Not an official warning."
         if ens:
             out["ensemble"] = {k: ens[k] for k in ("n_models", "n_ge10", "mean_local", "by_model")}
+        if sat and info.get("engine") == "v4":
+            out["satellite"] = {k: sat[k] for k in ("pune_cold_frac", "ghats_cold_frac", "region_cold_frac", "min_k_150", "slot_utc")}
         return out
     except Exception as exc:
         return {"available": False, "reason": f"Estimate unavailable: {type(exc).__name__}"}
@@ -413,3 +441,8 @@ from storm_watch import router as _storm_router
 
 router.include_router(_map_router)
 router.include_router(_storm_router)
+try:
+    from storm_image import router as _storm_image_router
+    router.include_router(_storm_image_router)
+except Exception:
+    pass
