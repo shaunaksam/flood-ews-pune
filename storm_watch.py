@@ -216,9 +216,8 @@ def _analyse(slot: datetime, files: list[str]) -> dict:
         },
         "note": (
             "Experimental Himawari-9 infrared snapshot. Fractions are the share of pixels colder than -50 C. "
-            "WATCH means deep cold cloud over the Ghats catchments or across the wider region; ACTIVE means it is over Pune. "
-            "In a 104-day test, alerts like this were wrong about two times in three, so cold cloud does not mean rain is confirmed. "
-            "Not an official warning."
+            "This shows cloud, not rain. In tests, compact storms (1 Nov) and broad dry cloud shields (30 Nov, 1 Dec) did not match what fell, "
+            "so this layer is context only. Not an official warning."
         ),
     }
 

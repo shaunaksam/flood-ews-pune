@@ -226,7 +226,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
   </section>
 
   <section class="card reveal" id="swCard" aria-live="polite">
-    <p class="eyebrow">Storm Watch · Himawari-9 satellite</p>
+    <p class="eyebrow">Satellite cloud view · Himawari-9</p>
     <div class="status" id="swStatus"><span class="dot" id="swDot"></span><div><p class="statusTitle" id="swTitle">Checking satellite…</p><p class="statusText" id="swText"></p></div></div>
     <img id="swImg" src="/storm/map" alt="Himawari-9 satellite cloud image for the Pune region" style="width:100%;border-radius:8px;margin-top:10px;display:none" loading="lazy">
     <button type="button" class="chip" id="swLoopBtn" style="cursor:pointer;margin-top:10px;border:0">▶ Play 3-hour loop</button>
@@ -370,10 +370,8 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
       sub = rr.people + " residents in " + rr.wards + " wards report steady or heavy rain in the last 90 minutes. Unverified, and not in the forecast.";
       chip = "Resident reports"; tint = "Watch"; tips = "Watch";
     }
-    if (SW.available && (SW.level === "ACTIVE" || SW.level === "WATCH") && (tint === "Low" || tint === "none") && headline !== "Heavy rain has fallen" && headline !== "Rain has fallen" && headline !== "Residents report heavy rain") {
-      headline = SW.level === "ACTIVE" ? "Cold cloud over Pune" : "Cold cloud nearby";
-      sub = "The satellite shows cold cloud tops " + (SW.level === "ACTIVE" ? "over Pune" : "over the Ghats catchments west of Pune") + ", but the forecast models show little rain. Cold cloud does not always mean rain, so check local conditions. The percentage below does not include the satellite.";
-      chip = "Satellite: cold cloud";
+    if (SW.available && (SW.level === "ACTIVE" || SW.level === "WATCH") && (tint === "Low" || tint === "none")) {
+      sub = sub + " The satellite card below shows very cold cloud nearby. Cloud does not always mean rain.";
     }
     return {headline, sub, tint, chip, tips, pct, p: hc ? hc.probability : null, aria: "Chance of heavy rain in the next 24 hours: " + label};
   }
@@ -873,9 +871,9 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
     if (state.replay) { $("swCard").hidden = true; return; }
     $("swCard").hidden = false;
     if (!SW.available) { $("swDot").className = "dot"; $("swTitle").textContent = "Satellite data unavailable"; $("swText").textContent = ""; $("swNote").textContent = ""; $("swImg").style.display = "none"; return; }
-    const colors = {CLEAR: "good", WATCH: "watch", APPROACHING: "watch", ACTIVE: "bad"};
-    const titles = {CLEAR: "No storm clouds detected near Pune", WATCH: "Cold cloud tops over the Ghats catchments", APPROACHING: "Cold cloud tops over the Ghats catchments", ACTIVE: "Deep convection over Pune"};
-    const texts = {CLEAR: "No deep convective clouds visible in the upstream region or over Pune right now.", WATCH: "Deep cold cloud tops (below −50 °C) are present over the Western Ghats or the wider region catchments west of Pune. This can precede heavy rain reaching Pune. Watch for updates.", APPROACHING: "Cold cloud tops (below −30 °C) are present upstream. This can precede heavy rain reaching Pune. Watch for updates.", ACTIVE: "Deep convective clouds are over Pune. Heavy rain may already be falling or approaching."};
+    const colors = {CLEAR: "good", WATCH: "watch", APPROACHING: "watch", ACTIVE: "watch"};
+    const titles = {CLEAR: "No very cold cloud tops near Pune", WATCH: "Very cold cloud tops over the Ghats or the wider region", APPROACHING: "Very cold cloud tops over the Ghats or the wider region", ACTIVE: "Very cold cloud tops over Pune"};
+    const texts = {CLEAR: "No very cold cloud (colder than -50 °C) over Pune, the Ghats or the wider region right now.", WATCH: "Very cold cloud tops (colder than -50 °C) are present over the Western Ghats or the wider region. This shows cloud, not rain.", APPROACHING: "Very cold cloud tops (colder than -50 °C) are present over the Western Ghats or the wider region. This shows cloud, not rain.", ACTIVE: "Very cold cloud tops (colder than -50 °C) are over Pune. This shows cloud, not rain. In our tests it did not reliably tell rainy days from dry ones."};
     $("swDot").className = "dot " + (colors[SW.level] || "");
     $("swTitle").textContent = titles[SW.level] || SW.level;
     $("swText").textContent = texts[SW.level] || "";
