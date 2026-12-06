@@ -262,7 +262,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-weight:650;font-variant-
     <p class="note">Replays a real past day using stored forecasts. Nothing is sent to anyone.</p>
   </section>
 
-  <p class="foot">Forecasts are estimates, not rain-gauge readings. This is not an official warning. Check IMD and local authorities during severe weather.</p>
+  <p class="foot">Forecasts are estimates, not rain-gauge readings. This is not an official warning. Check IMD and local authorities during severe weather. <a href="/about" style="color:inherit;text-decoration:underline">About, data sources and privacy</a></p>
 </div>
 
 <script>

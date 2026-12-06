@@ -3,7 +3,9 @@
 }
 
 :80 {
-    @public path /citizen/v2 /ml/* /prediction/forecast /nowcast/imd /nowcast/imd/district-warning /storm/watch /storm/image /storm/map /storm/loop*
+    @root path /
+    redir @root /citizen/v2 302
+    @public path /citizen/v2 /ml/* /prediction/forecast /nowcast/imd /nowcast/imd/district-warning /storm/watch /storm/image /storm/map /storm/loop* /about /health
     handle @public {
         reverse_proxy api:8001
     }

@@ -390,7 +390,7 @@ def metrics():
         ok = isinstance(w, dict) and not w.get("error")
         g("flood_ews_forecast_fetch_ok", "Latest forecast fetch succeeded", 1 if ok else 0)
         if ok:
-            g("flood_ews_forecast_age_seconds", "Age of the cached forecast in seconds", time.monotonic() - ml_outlook._wcache["t"])
+            g("flood_ews_forecast_age_seconds", "Age of the cached forecast in seconds", time.time() - ml_outlook._wcache["t"])
             g("flood_ews_forecast_city_24h_mm", "City average forecast rain, next 24 h (mm)", w.get("forecast_24h_mm"))
             out = ml_outlook.compute_outlook(w)
             if out.get("available"):
@@ -401,3 +401,31 @@ def metrics():
     except Exception:
         g("flood_ews_forecast_fetch_ok", "Latest forecast fetch succeeded", 0)
     return Response(content=generate_latest(reg), media_type=CONTENT_TYPE_LATEST)
+
+
+@router.get("/health")
+def health():
+    mod = _main_module()
+    db_ok, redis_ok, age = False, False, None
+    if mod is not None:
+        try:
+            from sqlalchemy import text
+            with mod.engine.connect() as c:
+                c.execute(text("SELECT 1"))
+            db_ok = True
+        except Exception:
+            db_ok = False
+    try:
+        import redis
+        redis.Redis.from_url(os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"), socket_timeout=2).ping()
+        redis_ok = True
+    except Exception:
+        redis_ok = False
+    try:
+        import ml_outlook
+        if ml_outlook._wcache["v"] is not None:
+            age = int(time.time() - ml_outlook._wcache["t"])
+    except Exception:
+        age = None
+    status = "ok" if db_ok and redis_ok else "degraded"
+    return JSONResponse(content={"status": status, "database": db_ok, "redis": redis_ok, "forecast_age_seconds": age}, status_code=200 if db_ok else 503, headers={"Cache-Control": "no-store"})

@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 from fastapi import APIRouter
@@ -26,7 +27,7 @@ def register_fetcher(fn):
 
 
 def get_weather(max_age=90):
-    now = time.monotonic()
+    now = time.time()
     if _wcache["v"] is not None and now - _wcache["t"] < max_age:
         return _wcache["v"]
     if _fetcher is None:
@@ -135,7 +136,7 @@ def multimodel_features(max_age=900):
     b = _load_v2() or _load_v3()
     if not b or not b.get("fits"):
         return None
-    now = time.monotonic()
+    now = time.time()
     if _mm["v"] is not None and now - _mm["t"] < max_age:
         return _mm["v"]
     import numpy as np
@@ -441,6 +442,46 @@ from storm_watch import router as _storm_router
 
 router.include_router(_map_router)
 router.include_router(_storm_router)
+ABOUT_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About · Pune Rain &amp; Safety</title>
+<style>:root{color-scheme:light dark}body{font:16px/1.55 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1.5rem 1rem 3rem}h1{font-size:1.5rem}h2{font-size:1.1rem;margin-top:1.8rem}a{color:inherit}li{margin:.35rem 0}.fine{opacity:.75;font-size:.9rem}</style></head><body>
+<p><a href="/citizen/v2">&larr; Back to the rain advisory</a></p>
+<h1>About Pune Rain &amp; Safety</h1>
+<p>A student prototype that estimates the chance of heavy rain in Pune and shows which wards tend to report waterlogging. It is built for learning and research. <strong>It is not an official warning.</strong> During severe weather, follow IMD and local authorities.</p>
+<h2>What it does and does not do</h2>
+<ul><li>It estimates the chance of heavy rain from several weather forecast models, calibrated against Pune rain-gauge records from 2024 to 2025.</li>
+<li>It does <strong>not</strong> predict floods. The ward map shows where news-reported local floods have been more common, per unit area.</li>
+<li>The satellite view shows cloud-top temperature, not rain. In our tests it did not reliably tell rainy days from dry ones.</li>
+<li>Resident reports are anonymous and unverified.</li></ul>
+<h2>Data sources and credits</h2>
+<ul>
+<li>Weather forecasts: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0, non-commercial use).</li>
+<li>Satellite imagery: Himawari-9 (JMA), distributed by NOAA through the AWS Open Data programme.</li>
+<li>Past flood reports: Google Groundsource dataset (CC BY 4.0), built from news reports; reporting volume grows strongly toward recent years.</li>
+<li>Rain gauges: Maharain, Department of Agriculture, Government of Maharashtra (historical daily circle data, 2024 to 2025).</li>
+<li>India Meteorological Department: gridded rainfall for model training; official status links on the main page. IMD data is not republished here.</li>
+<li>Ward boundaries: Pune Municipal Corporation. Rivers: &copy; OpenStreetMap contributors (ODbL). Terrain: SRTM via OpenTopography.</li>
+<li>Coastlines and borders on the satellite map: Natural Earth (public domain).</li></ul>
+<h2>Privacy</h2>
+<ul><li>Resident reports store only the ward, a severity or intensity, a time, and a one-way code made from your chat identifier. No name, phone number or exact location is kept.</li>
+<li>If you subscribe to the Telegram bot, your chat identifier and chosen ward are stored so alerts can reach you. Send /stop to the bot to delete your subscription.</li>
+<li>The page finds your ward on your own device. Your location is not sent to the server by the page.</li>
+<li>Alerts to subscribers are switched off unless the project owner approves them.</li></ul>
+<h2>Known limits</h2>
+<ul><li>The heavy-rain model was checked on about 100 days and 20 heavy-rain days. Small samples mean the percentages are rough.</li>
+<li>Free forecast models under-predict intense local rain. On 2 November 2026 the forecast showed about 1 mm while IMD recorded 41.1 mm at Shivajinagar.</li>
+<li>No live dam-release data was available.</li></ul>
+__CONTACT__
+<p class="fine">Version 1.0 · student project, MIT-WPU, Pune.</p></body></html>"""
+
+
+@router.get("/about")
+def about_page():
+    contact = os.getenv("CONTACT_EMAIL", "").strip()
+    block = f'<h2>Contact</h2><p><a href="mailto:{contact}">{contact}</a></p>' if contact else ""
+    return HTMLResponse(ABOUT_HTML.replace("__CONTACT__", block), headers={"Cache-Control": "max-age=300"})
+
+
 try:
     from storm_image import router as _storm_image_router
     router.include_router(_storm_image_router)
