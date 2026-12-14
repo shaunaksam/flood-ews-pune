@@ -16,7 +16,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import redis
 from fastapi import HTTPException
-from storm_watch_test import router as _storm_test_router
 
 
 app = FastAPI(title="Pune Flood EWS — Forecast, Telegram Scheduler, and IMD Nowcast Connector V2.8")
@@ -5385,5 +5384,4 @@ def imd_district_warning_latest():
 from ml_outlook import router as ml_router, register_fetcher as ml_register_fetcher
 ml_register_fetcher(fetch_integrated_rainfall_forecasts)
 app.include_router(ml_router)
-app.include_router(_storm_test_router)
 

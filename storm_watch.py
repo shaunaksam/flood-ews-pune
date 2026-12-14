@@ -228,7 +228,7 @@ def _unavailable(message: str) -> dict:
 
 @router.get("/storm/watch")
 def storm_watch():
-    now = time.monotonic()
+    now = time.time()
     cached = _cache["v"]
     if cached is not None and now - _cache["t"] < CACHE_TTL_SECONDS:
         return JSONResponse(content=cached, headers={"Cache-Control": "no-store"})

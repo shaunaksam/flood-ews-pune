@@ -308,7 +308,7 @@ def storm_map():
         if slot is None:
             raise ValueError("no complete Himawari slot found")
         png = render_map(load_bt(files), (slot + timedelta(hours=5, minutes=30)).strftime("%d %b %Y %H:%M IST"))
-        _cache.update({"t": time.monotonic(), "png": png})
+        _cache.update({"t": time.time(), "png": png})
         return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})
     except Exception as exc:
         log.exception("storm map failed")
